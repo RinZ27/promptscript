@@ -1,0 +1,98 @@
+# Only for the throw-away branch tmp/windows-check, never merge it
+name: Windows Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [tmp/windows-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  write:
+    if: github.ref == 'refs/heads/tmp/windows-check'
+    name: lock and vendor on ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows, ubuntu]
+    steps:
+      - name: Check out with LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The CLI runs with the Git settings of the runner again
+      - name: Restore the Git settings
+        run: git config --global --unset core.autocrlf
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+      - name: Show the environment
+        run: |
+          git --version
+          git config --show-origin --get-regexp "^core\."
+          exit 0
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lock, vendor, update and pull
+        run: node scripts/windows-lock.mjs local
+      - name: Write the project for the other system
+        if: ${{ !cancelled() }}
+        run: node scripts/windows-lock.mjs write shared
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: shared-${{ matrix.system }}
+          path: shared
+          retention-days: 7
+
+  read:
+    needs: write
+    if: ${{ !cancelled() && github.ref == 'refs/heads/tmp/windows-check' }}
+    name: project of ${{ matrix.from }} on ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, from: ubuntu }
+          - { system: ubuntu, from: windows }
+          - { system: windows, from: windows }
+    steps:
+      - name: Check out with LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore the Git settings
+        run: git config --global --unset core.autocrlf
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: shared-${{ matrix.from }}
+          path: shared
+      - name: Read the project of the other system
+        run: node scripts/windows-lock.mjs read shared
