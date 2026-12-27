@@ -1,5 +1,5 @@
 // Only for the throw-away branch: lock and vendor with the real CLI and a repository over file://.
-// Usage: node scripts/windows-lock.mjs local | write <folder> | read <folder>
+// Usage: node scripts/windows-lock.mjs local | long | write <folder> | read <folder>
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -288,6 +288,63 @@ function local() {
   check('pull --tag writes the new file', text(pulled, target) === wanted.replace('ONE', 'TWO'));
 }
 
+/** A path of exactly this length, in folders of 40 characters. */
+function longPath(length) {
+  const name = '/base.prs';
+  let path = 'long';
+  while (path.length + name.length < length) {
+    const rest = length - path.length - name.length - 1;
+    path += rest > 42 ? `/${'a'.repeat(40)}` : `/${'b'.repeat(rest)}`;
+  }
+  return path + name;
+}
+
+function long() {
+  git(served, 'init', '--quiet', 'work');
+  for (const name of REPOSITORIES) git(served, 'init', '--quiet', '--bare', `org/${name}`);
+  const source = join(served, 'work');
+  // Only here, so that the commands of the CLI do not get it from the test
+  git(source, 'config', 'core.longpaths', 'true');
+  const paths = [longPath(200), longPath(230)];
+  check(
+    'the paths have 200 and 230 characters',
+    paths.map((path) => path.length).join() === '200,230'
+  );
+  write(source, paths[0], '@meta { id: "a" syntax: "1.0.0" }\n@standards { code: ["LONG-200"] }\n');
+  write(source, paths[1], '@meta { id: "b" syntax: "1.0.0" }\n@restrictions { - "LONG-230" }\n');
+  git(source, 'add', '.');
+  publish('v1.0.0');
+
+  const cwd = join(work, 'project');
+  createProject(cwd, 'v1.0.0');
+  const [first, second] = paths.map((path) => path.replace(/\.prs$/, ''));
+  write(
+    cwd,
+    '.promptscript/project.prs',
+    `@meta { id: "p" syntax: "1.0.0" }\n@inherit @r/${first}@v1.0.0\n@use @r/${second}@v1.0.0\n`
+  );
+  const isComplete = () => {
+    const file = join(cwd, 'CLAUDE.md');
+    const output = existsSync(file) ? readFileSync(file, 'utf-8') : '';
+    return output.includes('LONG-200') && output.includes('LONG-230');
+  };
+  prs(cwd, ['compile']);
+  check('compile without a lockfile has both texts', isComplete());
+  prs(cwd, ['lock']);
+  clearHome();
+  rebuilt(cwd);
+  prs(cwd, ['compile']);
+  check('compile from the lockfile has both texts', isComplete());
+  prs(cwd, ['compile', '--check']);
+  prs(cwd, ['vendor', 'sync']);
+  prs(cwd, ['vendor', 'check']);
+  hideRepository(() => {
+    rebuilt(cwd);
+    prs(cwd, ['compile']);
+    check('offline compile has both texts', isComplete());
+  });
+}
+
 /** A project of this system, for the other one. One repository has a link and one has none. */
 function writeShared() {
   for (const name of ['plain', 'link']) {
@@ -379,6 +436,7 @@ function readShared() {
 
 if (mode === 'write') writeShared();
 else if (mode === 'read') readShared();
+else if (mode === 'long') long();
 else local();
 remove(work);
 console.log(`\n${failures} failed`);

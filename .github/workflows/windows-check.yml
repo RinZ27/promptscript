@@ -51,6 +51,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Lock, vendor, update and pull
         run: node scripts/windows-lock.mjs local
+      - name: Long paths with a lockfile
+        if: ${{ !cancelled() }}
+        run: node scripts/windows-lock.mjs long
       - name: Write the project for the other system
         if: ${{ !cancelled() }}
         run: node scripts/windows-lock.mjs write shared
@@ -60,6 +63,38 @@ jobs:
           name: shared-${{ matrix.system }}
           path: shared
           retention-days: 7
+
+  long-paths-before:
+    if: github.ref == 'refs/heads/tmp/windows-check'
+    # Red when the fault is real
+    name: long paths without the fix of the verification
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out with LF
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore the Git settings
+        run: git config --global --unset core.autocrlf
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Take out the fix
+        run: |
+          $file = "packages/resolver/src/vendor-manifest.ts"
+          $text = Get-Content $file -Raw
+          if (-not $text.Contains("'core.longpaths'")) { Write-Output "Nothing to take out"; exit 1 }
+          $text.Replace("'core.longpaths'", "'check.unused'") | Set-Content $file -NoNewline
+          git diff --stat
+      - name: Long paths with a lockfile
+        run: node scripts/windows-lock.mjs long
 
   read:
     needs: write
